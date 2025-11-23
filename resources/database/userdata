@@ -1,0 +1,58 @@
+#!/bin/bash
+
+dpkg -l | grep mongodb-org
+MONGODB_INSTALLED="$?"
+
+if [[ "$MONGODB_INSTALLED" != "0" ]]; then
+	# Update repos and install mongodb server
+	apt update -y
+	apt upgrade -y
+	wget -qO - https://www.mongodb.org/static/pgp/server-4.4.asc | sudo apt-key add -
+	echo "deb [ arch=amd64,arm64 ] https://repo.mongodb.org/apt/ubuntu focal/mongodb-org/4.4 multiverse" | sudo tee /etc/apt/sources.list.d/mongodb-4-4.list
+	apt update -y
+	apt install mongodb-org -y
+
+	# Enable and start mongodb server service
+	systemctl start mongod
+	systemctl enable mongod
+
+	TOKEN=$(curl -sX PUT "http://169.254.169.254/latest/api/token" -H "X-aws-ec2-metadata-token-ttl-seconds: 21600")
+	export LOCAL_IP=$(curl -s -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/local-ipv4)
+	
+	cat > /etc/mongod.conf << EOF
+storage:
+  dbPath: /var/lib/mongodb
+  journal:
+    enabled: true
+
+systemLog:
+  destination: file
+  logAppend: true
+  path: /var/log/mongodb/mongod.log
+
+net:
+  port: 27017
+  bindIp: $LOCAL_IP
+
+
+processManagement:
+  timeZoneInfo: /usr/share/zoneinfo
+
+EOF
+fi
+
+grep '/var/lib/mongodb' /etc/fstab
+FSTAB_ENTRY="$?"
+
+if [[ "$FSTAB_ENTRY" != "0" ]]; then
+    # Format volume
+    FS_TYPE="$(fsck -N /dev/nvme1n1 | grep -v 'util-linux' | awk '{print $5}' | cut -d'.' -f2)"
+	[[ "$FS_TYPE" == "ext4" ]] || mkfs.ext4 /dev/nvme1n1
+
+	# Create fstab entry
+	echo '/dev/nvme1n1 /var/lib/mongodb ext4 defaults,discard 0 1' >> /etc/fstab
+
+	# Mount volume
+	mount -a
+fi
+
