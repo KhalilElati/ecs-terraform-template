@@ -1,51 +1,62 @@
-# Example infrastructure terraform code
+# ECS Fargate Microservices — Terraform Template
 
-# IMPORTANT
-Always run
+Production-style AWS infrastructure for running several containerised microservices on **ECS Fargate**, written as reusable Terraform modules with separate **development** and **production** environments.
+
+![Architecture](architecture.png)
+
+## What it provisions
+
+| Area | Resources |
+|---|---|
+| Networking | Dedicated VPC per environment across 3 AZs (public + private subnet in each), VPC peering to the database VPC |
+| Entry point | Internet-facing Network Load Balancer with HTTP/HTTPS listeners, ACM certificate and Route 53 records |
+| Compute | ECS cluster, one Fargate service per microservice (rendered from task-definition templates), ECS Exec enabled for debugging |
+| Service discovery | AWS Cloud Map private DNS namespace so services reach each other by name |
+| Data | MongoDB on an EC2 instance with a persistent EBS volume, in its own peered VPC |
+| Serverless | Example Lambda module (Python and Go handlers) |
+| Security | Per-environment security groups, IAM task and execution roles, image tags stored in Secrets Manager, env files in S3 |
+
+**Stack:** Terraform · AWS (ECS Fargate, ECR, NLB, VPC, Route 53, ACM, Cloud Map, EC2, EBS, Lambda, S3, Secrets Manager, IAM) · Bash
+
+## Project layout
+
 ```
-git pull # Because you need the latest of terraform state, which should be in github because there is no remote backend configured
-terraform refresh
+main.tf, variables.tf, locals.tf   # root module: wires everything together
+modules/
+  application/   # VPC, load balancer, ECS cluster, IAM, service discovery
+  service/       # one Fargate service + task definition per microservice
+  database/      # MongoDB EC2 instance, EBS volume, VPC peering
+  lambda/        # example Lambda functions
+templates/       # ECS task-definition templates per environment
+scripts/
+  toggle.sh      # scale every service in an environment up or down
+  ecs.sh         # helpers for working with the cluster
 ```
-if there are multiple people working on the project. There should never be 2 people working on the same workspace at the same time.
 
 ## Usage
 
-To initialize the project first run `terraform init`. This will download and initalize all the
-necessary terraform modules.
-
-After that you should choose the workspace, which must be either 'production' or 'development'.
-
-```
-terraform workspace select production
-terraform workspace select development
+```bash
+terraform init
+terraform workspace select development   # or: production
+terraform plan
+terraform apply
 ```
 
-Configuration that should be kept in mind is:
-- ./variables.tf -> Specifies project name, which is example by default
-- ./templates/{development,production}/\*.tpl -> Has the task definitions which fargate will use.
+The workspace name selects the environment; anything other than `development` or `production` is rejected by a validation check.
 
-If you add more task definitions, another module needs to be defined in main.tf. Check out ./modules/service/main.tf to see the variables which are exposed to the template that can be rendered.
-
-A new module can be added at main.tf.
-None of the variables are meant to be configured except task\_cpu, task\_memory and task\_name.
-Please refer to [Fargate documentation](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/AWS_Fargate.html) before setting resource limits. Not all combinations are possible.
-
-Before you add a new module, make sure there already exists
-a template at ./templates/${workspace}/${new\_module\_name}-task-definition.tpl
-
-In the template, only the image name, portMappings and awslogs-stream-prefix are important.
-registry will be rendered automatically by the account, so make sure you have already created
-and pushed an image in ECR before deployment.
-
-Make sure that you have an aws profile with name example configured because terraform will look for it to authenticate.
-After you are satisfied with the configuration, you can run:
+To scale all services in an environment (for example, to zero outside working hours):
 
 ```bash
-terraform plan # Optionally, to see the resources which will be created/changed/destroyed
-terraform apply # To apply the changes, if any
+./scripts/toggle.sh development 0 <aws-profile>
 ```
 
-For a simple high-level view of the infrastructure check out the diagram at ./architecture.png
+### Adding a service
+
+1. Push the image to ECR.
+2. Add `templates/<workspace>/<service>-task-definition.tpl` (only the image name, port mappings and log prefix need changing).
+3. Add a `module "<service>"` block in `main.tf` using `./modules/service`, setting `task_cpu`, `task_memory` and `task_name` ([valid Fargate CPU/memory combinations](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/AWS_Fargate.html)).
+
+> **State:** no remote backend is configured, so state is local. For team use, add an S3 backend with DynamoDB locking before running `apply` from more than one machine.
 
 ## Architecture Digest
 
@@ -63,7 +74,7 @@ The vpc for production uses the CIDR 10.0.0.0/16. Development uses 10.10.0.0/16.
 
 The CIDR for subnets is 10.x.y.0/24. This means that there is a maximum of 252 deployments (either replicas or independent) per AZ.
 
-#### NLB - N1
+#### Network Load Balancer - N1
 The load balancer is used as an entrypoint to the cluster. Since containers are expected to die and get recreated a static entrypoint is needed, and since this project is not configured to autoscale that is the only purpose of this load balancer.
 
 New containers will automatically register themselves with the LB so there is nothing to do here.
